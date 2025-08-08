@@ -1,1 +1,355 @@
+<!doctype html>
 
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Planet Brawl — AI vs AI Planet Battles</title>
+<style>
+  html,body{height:100%;margin:0;background:#000;color:#fff;font-family:Inter,system-ui,Segoe UI,Roboto,Arial}
+  #gameWrap{display:flex;flex-direction:column;align-items:center;gap:12px;padding:12px}
+  canvas{background:linear-gradient(180deg,#010016,#000);border-radius:12px;box-shadow:0 8px 30px rgba(0,0,0,.7)}
+  .hud{display:flex;gap:12px;align-items:center}
+  .panel{background:rgba(255,255,255,0.03);padding:10px;border-radius:8px;backdrop-filter: blur(6px)}
+  button{background:linear-gradient(90deg,#2dd4bf,#60a5fa);border:none;padding:10px 14px;border-radius:8px;color:#031124;font-weight:700;cursor:pointer}
+  button.secondary{background:linear-gradient(90deg,#fbcfe8,#fef3c7);color:#2b2b2b}
+  .title{font-size:18px;font-weight:800}
+  .small{font-size:12px;opacity:.9}
+  #roster{display:flex;gap:8px;flex-wrap:wrap;max-width:760px}
+  .planetBadge{padding:6px 8px;border-radius:999px;background:rgba(255,255,255,0.03);cursor:pointer}
+  .planetBadge.active{outline:2px solid rgba(255,255,255,0.06)}
+  .center{display:flex;align-items:center;justify-content:center}
+  #countdown{font-size:48px;font-weight:900;position:absolute;top:40%;left:50%;transform:translate(-50%,-50%);pointer-events:none}
+  #overlay{position:relative;width:980px}
+  @media(max-width:1000px){#overlay{width:92vw}}
+</style>
+</head>
+<body>
+<div id="gameWrap">
+  <div class="panel hud">
+    <div style="display:flex;align-items:center;gap:18px;">
+      <div>
+        <div class="title">Planet Brawl — AI vs AI</div>
+        <div class="small">Click <strong>Start</strong> to watch two planets auto-fight. Perfect for quick clips!</div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button id="startBtn">Start</button>
+        <button id="nextBtn" class="secondary">Next Match</button>
+        <button id="randomEnv" class="secondary">Toggle Env</button>
+      </div>
+    </div>
+  </div>  <div id="overlay" class="center">
+    <canvas id="c" width="980" height="540"></canvas>
+    <div id="countdown"></div>
+  </div>  <div class="panel" style="width:980px;display:flex;justify-content:space-between;align-items:center">
+    <div>
+      <div class="small">Roster (click to toggle):</div>
+      <div id="roster"></div>
+    </div>
+    <div style="text-align:right">
+      <div class="small">Tip: use your OS screen recorder or browser extension (F11 for fullscreen) to capture video for TikTok.</div>
+    </div>
+  </div>  <div class="panel small">Made for recording short, varied AI battles — environment includes stars, galaxies and black holes. Refresh to reset everything.</div>
+</div><script>
+// Planet Brawl — single-file AI-vs-AI battle simulator
+// ------------------------------------------------------------------
+const canvas=document.getElementById('c');
+const ctx=canvas.getContext('2d');
+let W=canvas.width, H=canvas.height;
+const startBtn=document.getElementById('startBtn');
+const nextBtn=document.getElementById('nextBtn');
+const countdownEl=document.getElementById('countdown');
+const rosterDiv=document.getElementById('roster');
+const randomEnvBtn=document.getElementById('randomEnv');
+
+window.addEventListener('resize', ()=>{/* keep fixed canvas, optional */});
+
+// ---------- Utilities ----------
+function clamp(v,a,b){return Math.max(a,Math.min(b,v))}
+function rand(min,max){return Math.random()*(max-min)+min}
+function pick(arr){return arr[Math.floor(Math.random()*arr.length)]}
+
+// ---------- Visual assets (procedural) ----------
+function drawStarfield(ctx,layer){
+  const s=layer; // number of stars
+  for(let i=0;i<s;i++){
+    const x=Math.random()*W;
+    const y=Math.random()*H;
+    const r=Math.random()*1.6; ctx.beginPath(); ctx.globalAlpha = Math.random()*0.9; ctx.fillStyle='#fff'; ctx.arc(x,y,r,0,Math.PI*2); ctx.fill(); ctx.globalAlpha=1;
+  }
+}
+
+// ---------- Planet definitions ----------
+const PLANETS = {
+  Earth: {
+    colorA: '#2b8a4d', colorB:'#4fb3ff', radius:36, abilities:[
+      {id:'guns', name:'Guns', cooldown:1.1, func: (u)=>u.shootProjectile({speed:320,damage:6,size:6,color:'#c6c6c6'})},
+      {id:'wave', name:'Water Wave', cooldown:4.2, func: (u)=>u.spawnWave({power:16})},
+      {id:'moon', name:'Moon Slam', cooldown:8, func: (u)=>u.spawnMoon({duration:1.2,damage:26})}
+    ]
+  },
+  Mars: {
+    colorA:'#b04b2b', colorB:'#d9a68b', radius:32, abilities:[
+      {id:'dust', name:'Dust Storm', cooldown:3.8, func:(u)=>u.spawnDust({duration:2,damage:8})},
+      {id:'gravity', name:'Gravity Well', cooldown:6, func:(u)=>u.spawnGravity({strength:0.9,range:220})},
+      {id:'meteor', name:'Meteor', cooldown:9, func:(u)=>u.launchMeteor({speed:300,damage:32})}
+    ]
+  },
+  Jupiter: {colorA:'#c98f4a',colorB:'#6b3b2a',radius:46,abilities:[
+    {id:'storm',name:'Great Storm',cooldown:5,func:(u)=>u.spawnLightning({count:6,damage:6})},
+    {id:'mag',name:'Magnetic Pull',cooldown:7,func:(u)=>u.spawnGravity({strength:1.2,range:240})},
+    {id:'thump',name:'Thunder Thump',cooldown:10,func:(u)=>u.areaSmash({radius:140,damage:36})}
+  ]},
+  Saturn: {colorA:'#f0d4a6',colorB:'#caa86b',radius:40,abilities:[
+    {id:'rings',name:'Ring Slash',cooldown:3.2,func:(u)=>u.ringSlash({speed:280,damage:10})},
+    {id:'debris',name:'Debris',cooldown:5.5,func:(u)=>u.scatterDebris({count:6,damage:7})},
+    {id:'shield',name:'Planetary Shield',cooldown:9,func:(u)=>u.shield({duration:2.2})}
+  ]},
+  Venus: {colorA:'#ffb86b',colorB:'#ff6b6b',radius:34,abilities:[
+    {id:'acid',name:'Acid Cloud',cooldown:4,func:(u)=>u.spawnCloud({duration:3,damage:5})},
+    {id:'heat',name:'Heat Beam',cooldown:6,func:(u)=>u.shootBeam({length:260,damage:18})},
+    {id:'flare',name:'Solar Flare',cooldown:11,func:(u)=>u.solarBurst({damage:40})}
+  ]},
+  Neptune: {colorA:'#3aa0ff',colorB:'#205b8a',radius:38,abilities:[
+    {id:'ice',name:'Ice Blast',cooldown:3.6,func:(u)=>u.shootProjectile({speed:260,damage:10,size:10,color:'#cfeeff',ice:true})},
+    {id:'tide',name:'Tidal Pull',cooldown:7,func:(u)=>u.spawnGravity({strength:1.0,range:200})},
+    {id:'comet',name:'Comet',cooldown:9.5,func:(u)=>u.launchMeteor({speed:380,damage:30})}
+  ]},
+  Mercury: {colorA:'#e6e6e6',colorB:'#b2b2b2',radius:28,abilities:[
+    {id:'dash',name:'Solar Dash',cooldown:2.8,func:(u)=>u.dash({speed:420,damage:8})},
+    {id:'blaze',name:'Blaze',cooldown:5,func:(u)=>u.shootProjectile({speed:340,damage:12,size:8,color:'#ffd9a6'})},
+    {id:'flare2',name:'Micro Flare',cooldown:7.5,func:(u)=>u.areaSmash({radius:90,damage:20})}
+  ]}
+};
+
+const ROSTER = Object.keys(PLANETS);
+
+// ---------- Game state ----------
+let env = {blackHoles: true, galaxies: true, stars: true};
+let match = {p1:null,p2:null,started:false, winner:null, timer:60};
+let entities=[];
+
+// ---------- Entity system ----------
+class Planet{
+  constructor(name,x,y,side){
+    this.name=name; this.stats=PLANETS[name]; this.x=x; this.y=y; this.side=side; this.r=this.stats.radius; this.maxHp=100; this.hp=this.maxHp; this.vx=0; this.vy=0; this.dir = side==='left' ? 1 : -1; this.cooldowns={}; this.aiTimer=0; this.shield=0; this.colorA=this.stats.colorA; this.colorB=this.stats.colorB; this.effects=[]; this.alive=true; this.spawnTime=0;
+    this.initCooldowns();
+  }
+  initCooldowns(){ for(const a of this.stats.abilities) this.cooldowns[a.id] = rand(0, a.cooldown*0.6); }
+  draw(ctx){
+    // planet body gradient
+    const g=ctx.createRadialGradient(this.x-this.r*0.3,this.y-this.r*0.3,this.r*0.1,this.x,this.y,this.r);
+    g.addColorStop(0,this.colorB); g.addColorStop(1,this.colorA);
+    ctx.save(); ctx.beginPath(); ctx.fillStyle=g; ctx.shadowColor=this.colorB; ctx.shadowBlur=14; ctx.arc(this.x,this.y,this.r,0,Math.PI*2); ctx.fill();
+    // subtle face-ish highlight
+    ctx.beginPath(); ctx.fillStyle='rgba(255,255,255,0.08)'; ctx.arc(this.x-this.r*0.2,this.y-this.r*0.23,this.r*0.35,0,Math.PI*2); ctx.fill();
+    // shield
+    if(this.shield>0){ ctx.beginPath(); ctx.strokeStyle='rgba(180,220,255,0.25)'; ctx.lineWidth=6; ctx.arc(this.x,this.y,this.r+8,0,Math.PI*2); ctx.stroke(); }
+    ctx.restore();
+    // hp bar
+    const bw=160, bh=10; const bx=this.side==='left'?40:W-200; const by=20;
+    ctx.fillStyle='rgba(255,255,255,0.08)'; ctx.fillRect(bx,by,bw,bh);
+    ctx.fillStyle=this.side==='left'?'#45f3a6':'#ff9aa2'; ctx.fillRect(bx,by,bw*(this.hp/this.maxHp),bh);
+    ctx.strokeStyle='rgba(255,255,255,0.08)'; ctx.strokeRect(bx,by,bw,bh);
+    ctx.fillStyle='rgba(255,255,255,0.9)'; ctx.font='12px Inter'; ctx.fillText(this.name, bx, by-6);
+  }
+  update(dt){
+    if(!this.alive) return;
+    // simple movement: hover towards center with small bobbing
+    const targetX = W/2 + (this.side==='left' ? -120 : 120);
+    const dx = targetX - this.x; this.vx += dx*0.002*dt; this.vx *= 0.98;
+    // apply velocity
+    this.x += this.vx*dt/1000; this.y += Math.sin((Date.now()+this.spawnTime)/400)*0.15;
+    // cooldowns
+    for(const k in this.cooldowns) this.cooldowns[k] = Math.max(0, this.cooldowns[k]-dt/1000);
+    if(this.shield>0) this.shield = Math.max(0, this.shield - dt/1000);
+    // AI decision
+    this.aiTimer -= dt/1000; if(this.aiTimer<=0){ this.aiTimer = rand(0.4,1.1); this.tryAbility(); }
+  }
+  tryAbility(){
+    const other = match.p1===this?match.p2:match.p1; if(!other) return;
+    const abilities = this.stats.abilities;
+    // pick ability with some bias vs distance
+    const dist = Math.hypot(this.x-other.x,this.y-other.y);
+    let cand = abilities.filter(a=>this.cooldowns[a.id]<=0);
+    if(cand.length===0) return;
+    // prefer meteor/comet if far, area if close
+    cand.sort((a,b)=> (a.cooldown - b.cooldown) + (Math.random()-0.5));
+    const chosen = cand[0];
+    // activate
+    if(chosen){
+      chosen.func(this);
+      this.cooldowns[chosen.id] = chosen.cooldown;
+      // tiny recoil for dramatic effect
+      this.vx += (this.side==='left'? -1:1) * 30;
+    }
+  }
+  // --- action helpers ---
+  spawnProjectile(opts){
+    const p = {type:'proj',x:this.x + (this.side==='left'?this.r+6:-this.r-6),y:this.y, vx: (this.side==='left'?1:-1)*opts.speed, vy:0, size:opts.size||6, damage:opts.damage||8, color:opts.color||'#fff', owner:this, life:4000, ice:!!opts.ice};
+    entities.push(p);
+  }
+  shootProjectile(opts){ this.spawnProjectile(opts); }
+  shootBeam(opts){ // instant short beam — do immediate damage if in line
+    const other = match.p1===this?match.p2:match.p1; if(!other) return;
+    const dir = (this.side==='left'?1:-1);
+    // visual entity
+    entities.push({type:'beam',x:this.x+dir*(this.r+6),y:this.y,dir:dir,length:opts.length,life:360,damage:opts.damage,owner:this});
+    // check hit
+    const hitZoneStart = this.x; const hitZoneEnd = this.x + dir*opts.length;
+    const inRange = (dir>0? (other.x>hitZoneStart && other.x<hitZoneEnd) : (other.x<hitZoneStart && other.x>hitZoneEnd));
+    if(inRange) other.damage(opts.damage);
+  }
+  spawnWave(opts){ entities.push({type:'wave',x:this.x,y:this.y,r:12,power:opts.power,life:900,owner:this}); }
+  spawnDust(opts){ entities.push({type:'dust',x:this.x,y:this.y,life:opts.duration*1000,owner:this}); }
+  spawnGravity(opts){ entities.push({type:'grav',x:this.x,y:this.y,strength:opts.strength,range:opts.range,life:3000,owner:this}); }
+  launchMeteor(opts){ const other = match.p1===this?match.p2:match.p1; const tx=other.x; const ty=other.y + rand(-60,60); const angle = Math.atan2(ty-this.y, tx-this.x); entities.push({type:'meteor',x:this.x+Math.cos(angle)*(this.r+10),y:this.y+Math.sin(angle)*(this.r+10),vx:Math.cos(angle)*opts.speed,vy:Math.sin(angle)*opts.speed,damage:opts.damage,owner:this,life:5000}); }
+  spawnLightning(opts){ for(let i=0;i<opts.count;i++){ const angle = rand(-0.6,0.6); entities.push({type:'light',x:this.x+rand(-20,20),y:this.y+rand(-20,20),vx:rand(-40,40),vy:rand(-80,-10),damage:opts.damage,life:900,owner:this}); } }
+  areaSmash(opts){ entities.push({type:'smash',x:this.x,y:this.y,r:opts.radius,life:260,damage:opts.damage,owner:this}); const other = match.p1===this?match.p2:match.p1; const d=Math.hypot(other.x-this.x, other.y-this.y); if(d<opts.radius+other.r) other.damage(opts.damage); }
+  ringSlash(opts){ const dir=(this.side==='left'?1:-1); entities.push({type:'ring',x:this.x,y:this.y,dir:dir,vx:dir*opts.speed,damage:opts.damage,life:1100,owner:this}); }
+  scatterDebris(opts){ for(let i=0;i<opts.count;i++){ entities.push({type:'debris',x:this.x,y:this.y,vx:rand(-200,200),vy:rand(-200,200),damage:opts.damage,life:1600,owner:this}); } }
+  shield(opts){ this.shield = opts.duration; }
+  spawnCloud(opts){ entities.push({type:'cloud',x:this.x,y:this.y,life:opts.duration*1000,damage:opts.damage,owner:this}); }
+  spawnMoon(opts){ entities.push({type:'moon',x:this.x+ (this.side==='left'? -140:140),y:this.y-60,vx:(this.side==='left'?1:-1)*80,damage:opts.damage,life:2000,owner:this}); }
+  dash(opts){ this.vx += (this.side==='left'?1:-1) * opts.speed * 0.02; entities.push({type:'dashFx',x:this.x,y:this.y,life:360,owner:this}); }
+  solarBurst(opts){ // big area around opponent
+    const other = match.p1===this?match.p2:match.p1; entities.push({type:'burst',x:other.x,y:other.y,r:80,life:420,damage:opts.damage,owner:this}); if(Math.hypot(other.x-this.x, other.y-this.y)<80+other.r) other.damage(opts.damage);
+  }
+  damage(n){ if(this.shield>0) return; this.hp -= n; if(this.hp<=0){ this.hp=0; this.alive=false; }
+    // small flash
+    this.effects.push({type:'hit',life:350});
+  }
+}
+
+// ---------- Environment: black holes ----------
+function spawnBlackHole(){ const x=rand(W*0.25,W*0.75); const y=rand(H*0.2,H*0.8); const bh = {type:'blackhole',x,y,str:rand(220,420),life:rand(6000,12000)}; entities.push(bh); }
+
+// ---------- Simulation setup ----------
+function newMatch(){ entities=[]; match.winner=null; match.timer=60; match.started=false;
+  // pick two different planets
+  const pnames = ROSTER.filter(n=>enabledRoster[n]);
+  if(pnames.length<2) { alert('Enable at least two planets in roster.'); return; }
+  const a = pick(pnames); let b = pick(pnames); while(b===a) b=pick(pnames);
+  match.p1 = new Planet(a, W*0.25, H*0.5, 'left'); match.p2 = new Planet(b, W*0.75, H*0.5, 'right'); match.p1.spawnTime = Date.now(); match.p2.spawnTime = Date.now();
+  entities.push(match.p1); entities.push(match.p2);
+  // spawn some background items
+  if(env.blackHoles && Math.random()<0.6) spawnBlackHole();
+}
+
+// roster UI
+let enabledRoster={}; ROSTER.forEach(n=>enabledRoster[n]=true);
+function renderRoster(){ rosterDiv.innerHTML=''; ROSTER.forEach(n=>{ const b=document.createElement('div'); b.className='planetBadge '+(enabledRoster[n]?'active':''); b.innerText=n; b.onclick=()=>{ enabledRoster[n]=!enabledRoster[n]; b.classList.toggle('active'); }; rosterDiv.appendChild(b); }); }
+renderRoster();
+
+// ---------- Entities update/draw ----------
+function update(dt){ // dt in ms
+  // env effects
+  // black hole gravity on planets and entities
+  for(const e of entities.slice()){ // copy to allow push/pop
+    if(e.type==='blackhole'){
+      e.life -= dt; if(e.life<=0){ entities.splice(entities.indexOf(e),1); continue; }
+      // attract planets
+      [match.p1,match.p2].forEach(p=>{ if(!p||!p.alive) return; const dx=e.x-p.x; const dy=e.y-p.y; const d=Math.hypot(dx,dy); if(d<e.str*1.6){ const f = (1 - clamp(d/e.str,0,1))*0.8; p.vx += dx/d * f * dt*0.02; p.vy += dy/d * f * dt*0.02; if(d<p.r+16){ p.damage(0.4*dt*0.02); } } });
+    }
+    if(e.type==='proj'){
+      e.x += e.vx * dt/1000; e.y += (e.vy||0) * dt/1000; e.life -= dt; if(e.life<=0) entities.splice(entities.indexOf(e),1);
+      // collision with opposing planet
+      const target = e.owner===match.p1? match.p2 : match.p1; if(target && target.alive){ const d=Math.hypot(e.x-target.x,e.y-target.y); if(d < target.r + e.size){ target.damage(e.damage); entities.splice(entities.indexOf(e),1); } }
+    }
+    if(e.type==='meteor'){
+      e.x+=e.vx*dt/1000; e.y+=e.vy*dt/1000; e.life-=dt; if(e.life<=0) entities.splice(entities.indexOf(e),1);
+      const other = e.owner===match.p1? match.p2:match.p1; if(other && other.alive && Math.hypot(e.x-other.x,e.y-other.y) < other.r+12){ other.damage(e.damage); entities.splice(entities.indexOf(e),1); }
+    }
+    if(e.type==='beam'){ e.life-=dt; if(e.life<=0) entities.splice(entities.indexOf(e),1); }
+    if(e.type==='wave'){ e.r += dt*0.04; e.life-=dt; if(e.life<=0) entities.splice(entities.indexOf(e),1); const other = e.owner===match.p1?match.p2:match.p1; if(other && other.alive && Math.hypot(e.x-other.x,e.y-other.y) < e.r+other.r){ other.damage(e.power*0.6); }
+    }
+    if(e.type==='dust'){ e.life-=dt; if(e.life<=0) entities.splice(entities.indexOf(e),1); const t=e.owner===match.p1?match.p2:match.p1; if(t && t.alive && Math.hypot(e.x-t.x,e.y-t.y)<t.r+60){ t.damage(0.8*dt/1000*60); } }
+    if(e.type==='grav'){ e.life-=dt; if(e.life<=0) entities.splice(entities.indexOf(e),1); [match.p1,match.p2].forEach(p=>{ if(!p||!p.alive) return; const dx=e.x-p.x, dy=e.y-p.y, d=Math.hypot(dx,dy); if(d<e.range){ const f = (1 - clamp(d/e.range,0,1)) * e.strength; p.vx += dx/d * f * dt*0.01; p.vy += dy/d * f * dt*0.01; } }); }
+    if(e.type==='light'){ e.x+=e.vx*dt/1000; e.y+=e.vy*dt/1000; e.life-=dt; if(e.life<=0) entities.splice(entities.indexOf(e),1); const other = e.owner===match.p1?match.p2:match.p1; if(other && other.alive && Math.hypot(e.x-other.x,e.y-other.y) < other.r+8){ other.damage(e.damage); entities.splice(entities.indexOf(e),1); }
+    }
+    if(e.type==='smash'){ e.life-=dt; if(e.life<=0) entities.splice(entities.indexOf(e),1); }
+    if(e.type==='ring'){ e.x += e.vx*dt/1000; e.life-=dt; if(e.life<=0) entities.splice(entities.indexOf(e),1); const other = e.owner===match.p1?match.p2:match.p1; if(other && Math.hypot(e.x-other.x,e.y-other.y) < other.r+28){ other.damage(e.damage); }
+    }
+    if(e.type==='debris'){ e.x += e.vx*dt/1000; e.y += e.vy*dt/1000; e.vy += 140*dt/1000; e.life-=dt; if(e.life<=0) entities.splice(entities.indexOf(e),1); const other = e.owner===match.p1?match.p2:match.p1; if(other && Math.hypot(e.x-other.x,e.y-other.y) < other.r+8){ other.damage(e.damage); entities.splice(entities.indexOf(e),1); }
+    }
+    if(e.type==='cloud'){ e.life-=dt; if(e.life<=0) entities.splice(entities.indexOf(e),1); const other = e.owner===match.p1?match.p2:match.p1; if(other && Math.hypot(e.x-other.x,e.y-other.y) < other.r+60){ other.damage(e.damage*dt/1000*60); } }
+    if(e.type==='moon'){ e.x+=e.vx*dt/1000; e.y+=e.vy*dt/1000; e.life-=dt; if(e.life<=0) entities.splice(entities.indexOf(e),1); const other = e.owner===match.p1?match.p2:match.p1; if(other && Math.hypot(e.x-other.x,e.y-other.y) < other.r+18){ other.damage(e.damage); entities.splice(entities.indexOf(e),1); } }
+    if(e.type==='dashFx' || e.type==='burst' || e.type==='hitFx'){ e.life-=dt; if(e.life<=0) entities.splice(entities.indexOf(e),1); }
+  }
+  // update planets after
+  if(match.p1) match.p1.update(dt); if(match.p2) match.p2.update(dt);
+  // overall timer
+  if(match.started){ match.timer -= dt/1000; if(match.timer<=0){ // decide winner by hp
+      match.timer=0; if(match.p1.hp>match.p2.hp) match.winner=match.p1; else match.winner=match.p2; match.started=false; }
+  }
+  // check death
+  if(match.p1 && !match.p1.alive){ match.winner=match.p2; match.started=false; }
+  if(match.p2 && !match.p2.alive){ match.winner=match.p1; match.started=false; }
+}
+
+function draw(){
+  // background
+  ctx.clearRect(0,0,W,H);
+  // parallax galaxies
+  if(env.galaxies){ ctx.save(); ctx.globalAlpha=0.06; ctx.beginPath(); ctx.fillStyle='#ffd'; ctx.ellipse(W*0.2,H*0.15,160,60,0,0,Math.PI*2); ctx.fill(); ctx.restore(); ctx.save(); ctx.globalAlpha=0.04; ctx.beginPath(); ctx.fillStyle='#aaf'; ctx.ellipse(W*0.8,H*0.25,200,90,0,0,Math.PI*2); ctx.fill(); ctx.restore(); }
+  // stars
+  if(env.stars) { for(let i=0;i<40;i++){ ctx.globalAlpha = 0.6*Math.random(); ctx.fillStyle='#fff'; const x=(i*47 + (Date.now()*0.02))%W; const y=(i*91 + (Date.now()*0.01))%H; ctx.fillRect(x, y, Math.random()*2+0.2, Math.random()*2+0.2); } ctx.globalAlpha=1; }
+
+  // draw environment entities first (black holes)
+  for(const e of entities){ if(e.type==='blackhole'){ const r=30 + (e.str/15); const grd = ctx.createRadialGradient(e.x,e.y,6,e.x,e.y,r); grd.addColorStop(0,'rgba(255,255,255,0.6)'); grd.addColorStop(0.4,'rgba(120,120,255,0.14)'); grd.addColorStop(1,'rgba(0,0,0,0.8)'); ctx.beginPath(); ctx.fillStyle=grd; ctx.arc(e.x,e.y,r,0,Math.PI*2); ctx.fill(); // accretion ring
+      ctx.beginPath(); ctx.strokeStyle='rgba(255,180,80,0.08)'; ctx.lineWidth=4; ctx.arc(e.x,e.y,r+12,0,Math.PI*2); ctx.stroke(); } }
+
+  // draw generic entities
+  for(const e of entities){ if(e.type==='proj'){ ctx.beginPath(); ctx.fillStyle=e.color; ctx.arc(e.x,e.y,e.size,0,Math.PI*2); ctx.fill(); }
+    if(e.type==='meteor'){ ctx.beginPath(); ctx.fillStyle='#ffb86b'; ctx.arc(e.x,e.y,10,0,Math.PI*2); ctx.fill(); ctx.beginPath(); ctx.moveTo(e.x-8,e.y-6); ctx.lineTo(e.x+20,e.y+20); ctx.strokeStyle='rgba(255,150,50,0.6)'; ctx.stroke(); }
+    if(e.type==='beam'){ ctx.save(); ctx.beginPath(); ctx.globalAlpha=0.12; ctx.fillStyle='#fffb86'; const w=30; const dir=e.dir>0?1:-1; ctx.fillRect(e.x, e.y-10, e.length*dir, 20); ctx.restore(); }
+    if(e.type==='wave'){ ctx.save(); ctx.beginPath(); ctx.strokeStyle='rgba(80,180,255,0.18)'; ctx.lineWidth=8; ctx.arc(e.x,e.y,e.r,0,Math.PI*2); ctx.stroke(); ctx.restore(); }
+    if(e.type==='dust'){ for(let i=0;i<8;i++){ ctx.globalAlpha=0.06; ctx.beginPath(); ctx.fillStyle='#b86b4a'; ctx.arc(e.x+Math.sin(i)*rand(-30,30), e.y+Math.cos(i)*rand(-20,40), rand(6,18),0,Math.PI*2); ctx.fill(); } ctx.globalAlpha=1; }
+    if(e.type==='light'){ ctx.beginPath(); ctx.fillStyle='#ffdfe6'; ctx.arc(e.x,e.y,5,0,Math.PI*2); ctx.fill(); }
+    if(e.type==='smash'){ ctx.save(); ctx.beginPath(); ctx.fillStyle='rgba(255,200,80,0.08)'; ctx.arc(e.x,e.y,e.r,0,Math.PI*2); ctx.fill(); ctx.restore(); }
+    if(e.type==='ring'){ ctx.save(); ctx.beginPath(); ctx.strokeStyle='rgba(200,200,255,0.12)'; ctx.lineWidth=8; ctx.arc(e.x,e.y,26,0,Math.PI*2); ctx.stroke(); ctx.restore(); }
+    if(e.type==='debris'){ ctx.beginPath(); ctx.fillStyle='#ddd'; ctx.arc(e.x,e.y,4,0,Math.PI*2); ctx.fill(); }
+    if(e.type==='cloud'){ ctx.save(); ctx.globalAlpha=0.12; ctx.beginPath(); ctx.fillStyle='#4fffd2'; ctx.ellipse(e.x,e.y,80,40,0,0,Math.PI*2); ctx.fill(); ctx.restore(); }
+    if(e.type==='moon'){ ctx.save(); ctx.beginPath(); ctx.fillStyle='#ddd'; ctx.shadowBlur=8; ctx.fillRect(e.x-12,e.y-12,24,24); ctx.restore(); ctx.beginPath(); ctx.fillStyle='#fff'; ctx.arc(e.x,e.y,12,0,Math.PI*2); ctx.fill(); }
+    if(e.type==='burst'){ ctx.save(); ctx.beginPath(); ctx.fillStyle='rgba(255,220,160,0.12)'; ctx.arc(e.x,e.y,e.r,0,Math.PI*2); ctx.fill(); ctx.restore(); }
+  }
+
+  // draw planets on top
+  if(match.p1) match.p1.draw(ctx); if(match.p2) match.p2.draw(ctx);
+
+  // draw UI (center)
+  ctx.save(); ctx.fillStyle='rgba(255,255,255,0.06)'; ctx.fillRect(W/2-160, H-44,320,34); ctx.restore();
+  ctx.fillStyle='#fff'; ctx.font='14px Inter'; ctx.fillText(match.p1?match.p1.name + ' vs ' + (match.p2?match.p2.name:'') : '', W/2-64, H-22);
+  // timer
+  ctx.fillStyle='rgba(255,255,255,0.9)'; ctx.font='20px Inter'; ctx.fillText('Time: '+Math.ceil(match.timer), W/2-18, 28);
+
+  // victory
+  if(match.winner){ ctx.save(); ctx.fillStyle='rgba(0,0,0,0.6)'; ctx.fillRect(W/2-220,H/2-80,440,140); ctx.fillStyle='#fff'; ctx.font='28px Inter'; ctx.fillText(match.winner.name + ' WINS!', W/2-100, H/2); ctx.restore(); }
+}
+
+// ---------- Main loop ----------
+let last = performance.now(); function loop(t){ const dt = t-last; last=t; update(dt); draw(); requestAnimationFrame(loop); }
+requestAnimationFrame(loop);
+
+// ---------- Controls ----------
+startBtn.addEventListener('click', ()=>{
+  if(!match.p1 || !match.p2) newMatch(); countdownAndStart(); });
+nextBtn.addEventListener('click', ()=>{ newMatch(); countdownAndStart(); });
+randomEnvBtn.addEventListener('click', ()=>{ env.blackHoles = !env.blackHoles; env.galaxies = !env.galaxies; env.stars = !env.stars; randomEnvBtn.innerText = env.blackHoles? 'Env: ON' : 'Env: OFF'; });
+
+function countdownAndStart(){ let c=3; countdownEl.innerText = c; countdownEl.style.opacity=1; const iv=setInterval(()=>{ c--; if(c<=0){ clearInterval(iv); countdownEl.innerText=''; startMatch(); } else countdownEl.innerText=c; },700);
+}
+function startMatch(){ match.started=true; match.timer=60; match.winner=null; // give small fury to make it look cinematic
+  match.p1.hp = match.p1.maxHp; match.p2.hp = match.p2.maxHp; match.p1.alive=true; match.p2.alive=true; match.p1.vx=0; match.p2.vx=0; // small random pre-buffs
+  for(const k in match.p1.cooldowns) match.p1.cooldowns[k] = rand(0,1.2);
+  for(const k in match.p2.cooldowns) match.p2.cooldowns[k] = rand(0,1.2);
+}
+
+// ---------- Initialize ----------
+newMatch();
+
+// Extra: allow seeded auto-play for longer reels
+// (Left as-is for now)
+
+</script></body>
+</html>
